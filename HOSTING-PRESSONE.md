@@ -83,3 +83,8 @@ Safe defaults:
 ## Not covered here
 DNS, TLS certificates, and choosing between Render, the Mac mini, and Cloud
 Run. Decide those when you're ready to deploy.
+
+## Chosen setup (December 2026)
+Option A on pressone-apps-1 at `netsapiens-mcp.pressone.net`: NetSapiens
+username and password sign-in, read-only, allowlist of users. Files and steps
+are in `deploy/pressone/`.

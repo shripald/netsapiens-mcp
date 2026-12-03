@@ -1,0 +1,49 @@
+# PressONE hosted deployment: netsapiens-mcp.pressone.net
+# See deploy/pressone/README.md. Run from this folder: docker compose up -d --build
+name: netsapiens-mcp
+
+services:
+  mcp:
+    build:
+      context: ../..
+      dockerfile: Dockerfile
+    image: netsapiens-mcp:pressone
+    container_name: netsapiens-mcp
+    env_file:
+      - .env                      # secrets and PressONE settings; never committed
+    environment:
+      MCP_TRANSPORT: http
+      MCP_PORT: "3000"
+      MCP_PERSISTENCE: sqlite
+      MCP_TRUST_PROXY_HOPS: "1"   # Caddy on the host is the only way in
+      MCP_ACCESS_REGISTRY_URL: http://127.0.0.1:8787
+      MCP_ACCESS_REGISTRY_AUTH: none
+    ports:
+      - "127.0.0.1:8120:3000"     # only Caddy on this machine can reach it
+    volumes:
+      - mcp-data:/home/nodejs/.netsapiens-mcp
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "wget", "--no-verbose", "--tries=1", "--spider", "http://localhost:3000/health"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 10s
+
+  # Tiny allowlist service. Shares the mcp container's network, so the MCP
+  # reaches it at 127.0.0.1:8787 and nothing outside can.
+  allowlist:
+    image: node:24-alpine
+    container_name: netsapiens-mcp-allowlist
+    network_mode: "service:mcp"
+    user: node
+    read_only: true
+    command: ["node", "/app/allowlist-registry.mjs"]
+    volumes:
+      - ./registry:/app:ro
+    restart: unless-stopped
+    depends_on:
+      - mcp
+
+volumes:
+  mcp-data:
