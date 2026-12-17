@@ -8,6 +8,7 @@ const workflow = readFileSync(resolve(root, '.github/workflows/release.yml'), 'u
 
 // Only these commits may be referenced. They are the planner's pins.
 const PINS: Record<string, true> = {
+  'jwaldrip/stoop@a1d92c30808106ded53e4ab19465766fa5f3d659': true,
   'actions/checkout@11d5960a326750d5838078e36cf38b85af677262': true,
   'actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020': true,
   'actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02': true,
@@ -62,7 +63,7 @@ type Spec = {
 // The authority map from the planner: who runs what, with which token.
 const SPEC: Record<string, Spec> = {
   build: {
-    runsOn: 'ubicloud-standard-2',
+    runsOn: 'ubuntu-24.04',
     needs: [],
     permissions: { contents: 'read', checks: 'read' },
     checkouts: 1,

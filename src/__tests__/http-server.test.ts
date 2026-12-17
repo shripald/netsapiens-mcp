@@ -1,5 +1,8 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import http from 'node:http';
+import { scryptSync } from 'node:crypto';
+import { readFileSync } from 'node:fs';
+import { createHash } from 'node:crypto';
 
 // ---------------------------------------------------------------------------
 // Module mocks — must come before importing the module under test
@@ -142,10 +145,30 @@ vi.mock('../auth/netsapiens-auth-provider.js', () => ({
 
 import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/streamableHttp.js';
 import { startHttpServer } from '../http-server.js';
+import { logger } from '../utils/logger.js';
 
 // ---------------------------------------------------------------------------
 // Helpers
 // ---------------------------------------------------------------------------
+
+const DISCLOSURE_ENV_KEYS = [
+  'MCP_DISCLOSURE_REVIEW',
+  'MCP_DISCLOSURE_REGISTRY_OFF',
+  'MCP_TYPESAFE_API_KEY',
+  'MCP_TYPESAFE_ORG_ID',
+  'MCP_TYPESAFE_MODEL',
+  'MCP_TYPESAFE_BAA_SIGNED',
+  'MCP_TYPESAFE_ZDR_ENABLED',
+  'MCP_TYPESAFE_APPROVED_KEY_SALT_HEX',
+  'MCP_TYPESAFE_APPROVED_KEY_SCRYPT_HEX',
+  'MCP_ACCESS_REGISTRY_URL',
+  'MCP_ACCESS_REGISTRY_AUTH',
+  'MCP_ACCESS_REGISTRY_TOKEN',
+  'MCP_ACCESS_REGISTRY_AUDIENCE',
+  'MCP_ACCESS_REGISTRY_CONNECTOR',
+  'MCP_ACCESS_REGISTRY_MAX_STALE_SECONDS',
+  'MCP_ACCESS_REGISTRY_TIMEOUT_MS',
+] as const;
 
 const ENV_KEYS = [
   'NETSAPIENS_API_URL',
@@ -162,6 +185,12 @@ const ENV_KEYS = [
   'MCP_BASE_URL',
   'MCP_STATELESS',
   'MCP_SECOND_FACTOR_POLICY',
+  'MCP_TOOL_MODE',
+  'MCP_READ_ONLY',
+  'MCP_DISABLE_PROMOTION',
+  'MCP_DISABLED_TOOLS',
+  'MCP_DISABLED_ACTIONS',
+  ...DISCLOSURE_ENV_KEYS,
 ] as const;
 
 /** Make one HTTP request to the bound local listener. */
@@ -252,6 +281,7 @@ describe('startHttpServer()', () => {
     process.env.NETSAPIENS_OAUTH_CLIENT_SECRET = 'test-ns-client-secret';
     delete process.env.MCP_HOST;
     delete process.env.MCP_BASE_URL;
+    for (const key of DISCLOSURE_ENV_KEYS) delete process.env[key];
 
     process.env.MCP_PORT = '0';
 
@@ -287,10 +317,74 @@ describe('startHttpServer()', () => {
     expect(body).not.toHaveProperty('nsApiUrl');
     expect(body).toHaveProperty('netsapiens');
     expect(body).toHaveProperty('version');
+    expect(body.disclosureReview).toEqual({
+      method: 'off',
+      domainOverrides: 'none',
+      domainOff: 'withhold',
+      typesafe: { apiKey: false, orgId: false, model: false, baaAttested: false, zdrAttested: false, keyVerifier: false },
+    });
     expect(body.mode).toBe('session');
 
     consoleSpy.mockRestore();
   });
+  it('reports the shipped catalog and the effective tool settings', async () => {
+    process.env.MCP_TOOL_MODE = 'full';
+    process.env.MCP_READ_ONLY = 'true';
+    process.env.MCP_DISABLE_PROMOTION = 'true';
+    process.env.MCP_DISABLED_TOOLS = 'place_call, v1_*';
+    process.env.MCP_DISABLED_ACTIONS = 'delete,update';
+    testPort = await startFixture(servers);
+    const res = await request(testPort, 'GET', '/health');
+    const bytes = readFileSync(new URL('../../build/catalog/tool-catalog.json', import.meta.url));
+    const catalog = JSON.parse(bytes.toString('utf8'));
+    expect(res.status).toBe(200);
+    expect(JSON.parse(res.body).tools).toEqual({
+      mode: 'full',
+      readOnly: true,
+      promotion: false,
+      disabledTools: ['place_call', 'v1_*'],
+      disabledActions: ['delete', 'update'],
+      catalog: { version: catalog.version, sha256: createHash('sha256').update(bytes).digest('hex'), count: catalog.tools.length },
+    });
+    expect(Buffer.byteLength(res.body)).toBeLessThan(64 * 1024);
+  });
+  it('reports presence flags and the effective method without revealing configuration', async () => {
+    const key = 'canary-api-key';
+    const salt = 'ef'.repeat(16);
+    const verifier = scryptSync(key, Buffer.from(salt, 'hex'), 32, { N: 32768, r: 8, p: 3, maxmem: 67108864 }).toString('hex');
+    const canaries = {
+      MCP_TYPESAFE_API_KEY: key,
+      MCP_TYPESAFE_ORG_ID: 'canary-organization',
+      MCP_TYPESAFE_MODEL: 'jev-8.7.6',
+      MCP_TYPESAFE_APPROVED_KEY_SALT_HEX: salt,
+      MCP_TYPESAFE_APPROVED_KEY_SCRYPT_HEX: verifier,
+    };
+    Object.assign(process.env, canaries, {
+      MCP_DISCLOSURE_REVIEW: 'shadow',
+      MCP_DISCLOSURE_REGISTRY_OFF: 'honor',
+      MCP_TYPESAFE_BAA_SIGNED: 'true',
+      MCP_TYPESAFE_ZDR_ENABLED: 'true',
+      MCP_ACCESS_REGISTRY_URL: 'http://127.0.0.1:1',
+      MCP_ACCESS_REGISTRY_AUTH: 'none',
+    });
+    const info = vi.spyOn(logger, 'info');
+    try {
+      testPort = await startFixture(servers);
+      const res = await request(testPort, 'GET', '/health');
+      expect(res.status).toBe(200);
+      expect(JSON.parse(res.body).disclosureReview).toEqual({
+        method: 'shadow',
+        domainOverrides: 'registry',
+        domainOff: 'honor',
+        typesafe: { apiKey: true, orgId: true, model: true, baaAttested: true, zdrAttested: true, keyVerifier: true },
+      });
+      for (const value of Object.values(canaries)) expect(res.body).not.toContain(value);
+      expect(info).toHaveBeenCalledWith('Disclosure review', { method: 'shadow' });
+    } finally {
+      info.mockRestore();
+    }
+  });
+
   it('reports the enabled non-secret second-factor policy on health', async () => {
     const policy = { tiers: ['domain_admin', 'reseller', 'system_admin'], acceptProviderSignIn: true, acceptPastedToken: false, applyToExistingSessions: true };
     process.env.MCP_SECOND_FACTOR_POLICY = JSON.stringify(policy);
@@ -458,6 +552,7 @@ describe('stateless MCP transport', () => {
 
     savedEnv = {};
     for (const key of ENV_KEYS) savedEnv[key] = process.env[key];
+    for (const key of DISCLOSURE_ENV_KEYS) delete process.env[key];
 
     process.env.NETSAPIENS_API_TOKEN = 'test-token';
     process.env.NETSAPIENS_API_URL = 'https://netsapiens.example.com';

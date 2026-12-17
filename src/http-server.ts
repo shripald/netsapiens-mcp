@@ -8,6 +8,7 @@
  */
 
 import { randomUUID, createHash } from 'node:crypto';
+import { readFileSync } from 'node:fs';
 import { createServer } from 'node:http';
 import type { Socket } from 'node:net';
 import express from 'express';
@@ -19,6 +20,8 @@ import { createOAuthMetadata, mcpAuthRouter } from '@modelcontextprotocol/sdk/se
 import { requireBearerAuth } from '@modelcontextprotocol/sdk/server/auth/middleware/bearerAuth.js';
 import { getOAuthProtectedResourceMetadataUrl } from '@modelcontextprotocol/sdk/server/auth/router.js';
 import { loadConfig, registerTools } from './index.js';
+import { disclosureEnabled } from './governance/disclosure.js';
+import { disclosureStatus } from './governance/disclosure-status.js';
 import { NetSapiensClient } from './netsapiens-client.js';
 import { isCrossSitePost, MFA_ATTEMPT_LIMIT, NetSapiensAuthProvider, validateReplayAudience } from './auth/netsapiens-auth-provider.js';
 import { ServerError, InvalidTokenError } from '@modelcontextprotocol/sdk/server/auth/errors.js';
@@ -49,6 +52,16 @@ import { createAvailabilityContext, type AvailabilityContext } from './netsapien
 import { createGuardedClient } from './netsapiens/guarded-client.js';
 import { loadAccessRegistryConfig, readAccessRegistryEnv, type AccessRegistryConfig } from './access/config.js';
 import { createAccessEnforcer, type CausedAccessEnforcer } from './access/enforcer.js';
+
+let catalogInfo: { version: string; sha256: string; count: number } | undefined;
+function getCatalogInfo(): { version: string; sha256: string; count: number } {
+ if (catalogInfo) return catalogInfo;
+ const bytes = readFileSync(new URL('../build/catalog/tool-catalog.json', import.meta.url));
+ const catalog = JSON.parse(bytes.toString('utf8')) as { version: string; tools: unknown[] };
+ catalogInfo = { version: catalog.version, sha256: createHash('sha256').update(bytes).digest('hex'), count: catalog.tools.length };
+ return catalogInfo;
+}
+
 // ---------------------------------------------------------------------------
 // Authenticated request type
 // ---------------------------------------------------------------------------
@@ -361,6 +374,7 @@ export async function startHttpServer(): Promise<HttpServer> {
   host, port, mode: isStatelessMode() ? 'stateless' : 'session',
   authorize: `${baseUrl.origin}/authorize`, mcp: mcpUrl.href,
  });
+ logger.info('Disclosure review', { method: disclosureStatus().method });
  if (isStatelessMode() && prepared.env.MCP_CONFIRM_DESTRUCTIVE === 'true') {
   logger.warn(
    'MCP_CONFIRM_DESTRUCTIVE is on but MCP_STATELESS was forced true. ' +
@@ -413,6 +427,7 @@ function wireApp(
  // -----------------------------------------------------------------------
 
  const app = express();
+ const disclosureReview = disclosureStatus();
 
  // A directly exposed listener must ignore forwarding headers. Only opt in
  // when a trusted proxy is the sole path to this server.
@@ -586,6 +601,15 @@ function wireApp(
    },
    netsapiens: indexedNetsapiens,
    ...(access === undefined ? {} : { accessRegistry: 'enforced' as const }),
+   disclosureReview,
+   tools: {
+    mode: (process.env.MCP_TOOL_MODE || '').toLowerCase() === 'full' ? 'full' : 'curated',
+    readOnly: process.env.MCP_READ_ONLY === 'true',
+    promotion: process.env.MCP_DISABLE_PROMOTION !== 'true',
+    disabledTools: (process.env.MCP_DISABLED_TOOLS || '').split(',').map((value) => value.trim()).filter(Boolean),
+    disabledActions: (process.env.MCP_DISABLED_ACTIONS || '').split(',').map((value) => value.trim()).filter(Boolean),
+    catalog: getCatalogInfo(),
+   },
    });
   } catch (err) {
    console.error('ERROR IN /health:', err);
@@ -939,7 +963,7 @@ async function createAuthenticatedMcpServer(
  registerTools(server, guardedClient, userRole, userIdentity, availabilityContext, access);
 
  server.onerror = (error) => {
-  logger.error('[MCP Error]', { error: String(error) });
+  logger.error('[MCP Error]', disclosureEnabled() ? {} : { error: String(error) });
  };
 
  return { server, client: guardedClient, availabilityContext, versionInfo, recovery };

@@ -2,6 +2,29 @@
 
 All notable changes to this project will be documented in this file.
 
+## 3.5.0
+
+### Added
+
+- A versioned tool catalog with readable descriptions, policy groups, content classifications, API operations and a SHA-256 sidecar. The package exports both files.
+- `/health` reports tool mode, read-only and promotion settings, disabled tool patterns and actions, and the catalog version, hash and runnable count.
+
+### Compatibility
+
+- Tool names, access enforcement and registry decisions are unchanged. The catalog lists multipart-only generated tools separately because dispatch refuses them.
+
+## 3.4.0
+
+### Added
+
+- Optional disclosure review with deny-by-default output and a shadow-only TypeSafe measurement path. Both are off by default. Shadow requires a pinned model, key, organization and operator attestation of a signed BAA and zero data retention. No model verdict releases data. Enforce mode refuses startup until a measured profile is approved.
+- Protected mode refuses actions whose selected targets or destructive confirmations cannot be reviewed without exposing withheld data. Shadow requires a key digest attestation and does not log per-category scores.
+- Access registry domain decisions can select disclosure review per call. `/health` reports deployment disclosure status and configuration presence without secret values, and startup logs the deployment method.
+
+### Changed
+
+- With an access registry configured, supported explicit foreign-domain selectors in paths, query parameters, top-level request bodies and v1 parameters are judged against that domain's registry decision. Wildcards, comma-separated domains, arrays and unsupported domain-shaped selectors are refused before the request is sent. For example, `target-domain: "*"` is refused even where NetSapiens treats it as no filter; `~` still names the home domain. These checks also apply when disclosure review is off.
+
 ## 3.3.0
 
 ### Added
