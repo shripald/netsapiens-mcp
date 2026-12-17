@@ -4,8 +4,6 @@ on:
   pull_request:
   push:
     branches: [main]
-  schedule:
-    - cron: '17 4 * * *'
   workflow_dispatch:
     inputs:
       isolated_proof:
@@ -15,8 +13,6 @@ on:
         type: string
         required: false
 
-env:
-  STOOP_FULL: ${{ github.event_name == 'schedule' && '1' || '0' }}
 
 # Recording unattested: workflow-credentials.test.ts forbids id-token in this workflow.
 permissions:
@@ -45,9 +41,6 @@ jobs:
           cache: npm
       # Dependency installation prepares the job.
       - run: npm ci
-      - uses: jwaldrip/stoop@a1d92c30808106ded53e4ab19465766fa5f3d659 # v0.18.0
-        with:
-          scope: ${{ github.job }}-${{ matrix.node || matrix.firestore }}
       # Starting a service is setup that must occur on every run.
       - name: Start Firestore emulator
         run: |
@@ -59,16 +52,12 @@ jobs:
       - name: Prepare isolated signed-proof mounts
         run: sudo chmod 0777 /opt /run
       - run: npm test -- --no-file-parallelism --testTimeout=120000 --hookTimeout=120000
-        shell: stoop sh {0}
         env:
           FIRESTORE_EMULATOR_HOST: localhost:8080
           GOOGLE_CLOUD_PROJECT: firestore-test
           NSMCP_REQUIRE_FIRESTORE_EMULATOR: 1
           NETSAPIENS_CUTOVER_CONTAINER: '1'
-          # The externally started Firestore emulator has mutable state; do not skip this check.
-          STOOP_FULL: '1'
       - run: npm run build
-        shell: stoop sh {0}
       # This guard checks the live checkout state and must run every time.
       - run: git diff --exit-code
       # This guard reads configuration unavailable on fork pull requests and runs every time.
@@ -105,11 +94,7 @@ jobs:
           cache: npm
       # Dependency installation prepares the job.
       - run: npm ci
-      - uses: jwaldrip/stoop@a1d92c30808106ded53e4ab19465766fa5f3d659 # v0.18.0
-        with:
-          scope: ${{ github.job }}-${{ matrix.node || matrix.firestore }}
       - run: npm run build
-        shell: stoop sh {0}
       # Packaging provides a tarball and environment value for subsequent steps.
       - name: Pack package
         run: |
@@ -118,13 +103,10 @@ jobs:
           echo "TARBALL=${TARBALL}" >> "$GITHUB_ENV"
       - name: Run consumer e2e
         run: node scripts/consumer-e2e.mjs --tarball "$TARBALL"
-        shell: stoop sh {0}
       - name: Run registry e2e leg
         run: node scripts/consumer-e2e.mjs --tarball "$TARBALL" --legs registry
-        shell: stoop sh {0}
       - name: Run disclosure e2e leg
         run: node scripts/consumer-e2e.mjs --tarball "$TARBALL" --legs disclosure
-        shell: stoop sh {0}
 
   consumer-firestore:
     if: ${{ github.event_name != 'workflow_dispatch' || !inputs.isolated_proof }}
@@ -143,11 +125,7 @@ jobs:
           cache: npm
       # Dependency installation prepares the job.
       - run: npm ci
-      - uses: jwaldrip/stoop@a1d92c30808106ded53e4ab19465766fa5f3d659 # v0.18.0
-        with:
-          scope: consumer-firestore-${{ matrix.firestore }}
       - run: npm run build
-        shell: stoop sh {0}
       # Starting a service is setup that must occur on every run.
       - name: Start Firestore emulator
         run: |
@@ -162,10 +140,7 @@ jobs:
           TARBALL="$(find . -maxdepth 1 -name 'netsapiens-mcp-*.tgz' -print | head -n 1)"
           echo "TARBALL=${TARBALL}" >> "$GITHUB_ENV"
       - name: Run consumer firestore e2e
-        shell: stoop sh {0}
         env:
-          # The externally started Firestore emulator has mutable state; do not skip this check.
-          STOOP_FULL: '1'
           FIRESTORE_EMULATOR_HOST: localhost:8080
           GOOGLE_CLOUD_PROJECT: firestore-test
           NSMCP_REQUIRE_FIRESTORE_EMULATOR: '1'
@@ -181,15 +156,9 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: 24
-      - uses: jwaldrip/stoop@a1d92c30808106ded53e4ab19465766fa5f3d659 # v0.18.0
-        with:
-          scope: docker
       # Docker's external daemon and image state are not captured by file tracing.
       - name: Run docker e2e
-        env:
-          STOOP_FULL: '1'
         run: node scripts/docker-e2e.mjs
-        shell: stoop sh {0}
 
   windows:
     if: ${{ github.event_name != 'workflow_dispatch' || !inputs.isolated_proof }}
@@ -208,7 +177,6 @@ jobs:
           cache: npm
       # Dependency installation prepares the Windows job.
       - run: npm ci
-      # Windows has no released stoop binary; both checks run without wrapping.
       - run: npm run generate:catalog
       - run: npx vitest run src/store/__tests__/sqlite.test.ts src/__tests__/config-store.test.ts --testTimeout=120000 --hookTimeout=120000
 
@@ -250,12 +218,6 @@ jobs:
         run: bash .github/proof/stage.sh preflight
       - name: Stage proof inputs
         run: bash .github/proof/stage.sh stage
-      - uses: jwaldrip/stoop@a1d92c30808106ded53e4ab19465766fa5f3d659 # v0.18.0
-        with:
-          scope: isolated-proof
       - name: Run isolated migration and consumer proof
         # The external container state cannot be inferred by the tracer.
-        env:
-          STOOP_FULL: '1'
         run: bash .github/proof/stage.sh run
-        shell: stoop sh {0}
