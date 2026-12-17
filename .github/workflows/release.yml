@@ -20,7 +20,7 @@ concurrency:
 jobs:
   build:
     # Candidate code runs here. No secret and no OIDC token are available.
-    runs-on: ubicloud-standard-2
+    runs-on: ubuntu-24.04
     permissions: { contents: read, checks: read }
     outputs:
       version: ${{ steps.version.outputs.version }}
@@ -46,7 +46,9 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: node scripts/release-gate.mjs source --repo "$GITHUB_REPOSITORY" --sha "$GITHUB_SHA"
+      # Dependency installation is required setup.
       - run: npm ci
+      # The emulator must start on each release run.
       - name: Start Firestore emulator
         run: |
           docker run -d --name fs-emu -p 8080:8080 gcr.io/google.com/cloudsdktool/google-cloud-cli:emulators \
@@ -60,6 +62,7 @@ jobs:
           FIRESTORE_EMULATOR_HOST: localhost:8080
           GOOGLE_CLOUD_PROJECT: firestore-test
       - run: npm run build
+      # Freezing a package creates artifacts and environment values needed by downstream jobs.
       - name: Freeze package
         id: freeze
         env:
@@ -94,6 +97,7 @@ jobs:
           node scripts/consumer-e2e.mjs --tarball "$RUNNER_TEMP/release-tarball/$TARBALL" --legs install,config,sqlite,memory,version,mfa
           node scripts/consumer-e2e.mjs --tarball "$RUNNER_TEMP/release-tarball/$TARBALL" --legs firestore --firestore-major 8
           node scripts/consumer-e2e.mjs --tarball "$RUNNER_TEMP/release-tarball/$TARBALL" --legs registry
+          node scripts/consumer-e2e.mjs --tarball "$RUNNER_TEMP/release-tarball/$TARBALL" --legs disclosure
       - name: Verify frozen artifact after consumers
         env:
           SHA256: ${{ steps.freeze.outputs.sha256 }}

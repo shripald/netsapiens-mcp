@@ -1,0 +1,9 @@
+{
+  "users": [
+    "1000@pressone.net",
+    "*@pressone.net"
+  ],
+  "redirectUris": [
+    "https://claude.ai/api/mcp/auth_callback"
+  ]
+}

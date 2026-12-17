@@ -13,13 +13,15 @@ on:
         type: string
         required: false
 
+
+# Recording unattested: workflow-credentials.test.ts forbids id-token in this workflow.
 permissions:
   contents: read
 
 jobs:
   test:
     if: ${{ github.event_name != 'workflow_dispatch' || !inputs.isolated_proof }}
-    runs-on: ubicloud-standard-4
+    runs-on: ubuntu-24.04
     strategy:
       fail-fast: false
       matrix:
@@ -30,29 +32,35 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
       - name: Token guard
+        # This guard reads git history and runs every time.
         run: |
           if git grep -nE 'NPM_TOK[E]N|NODE_AUTH_TOK[E]N' -- .github; then exit 1; fi
       - uses: actions/setup-node@v4
         with:
           node-version: ${{ matrix.node }}
           cache: npm
+      # Dependency installation prepares the job.
       - run: npm ci
+      # Starting a service is setup that must occur on every run.
       - name: Start Firestore emulator
         run: |
           docker run -d --name fs-emu -p 8080:8080 gcr.io/google.com/cloudsdktool/google-cloud-cli:emulators \
             gcloud emulators firestore start --host-port=0.0.0.0:8080
           for _ in $(seq 1 60); do curl -sf http://localhost:8080 >/dev/null && exit 0; sleep 2; done
           docker logs fs-emu; exit 1
+      # Mount preparation changes the runner and must occur on every run.
       - name: Prepare isolated signed-proof mounts
         run: sudo chmod 0777 /opt /run
-      - run: npm run check:cutover && npx vitest run --no-file-parallelism --testTimeout=120000 --hookTimeout=120000
+      - run: npm test -- --no-file-parallelism --testTimeout=120000 --hookTimeout=120000
         env:
           FIRESTORE_EMULATOR_HOST: localhost:8080
           GOOGLE_CLOUD_PROJECT: firestore-test
           NSMCP_REQUIRE_FIRESTORE_EMULATOR: 1
           NETSAPIENS_CUTOVER_CONTAINER: '1'
       - run: npm run build
+      # This guard checks the live checkout state and must run every time.
       - run: git diff --exit-code
+      # This guard reads configuration unavailable on fork pull requests and runs every time.
       - name: Scan tracked content
         env:
           FORBIDDEN_CONTENT_PATTERNS: ${{ secrets.FORBIDDEN_CONTENT_PATTERNS }}
@@ -63,6 +71,7 @@ jobs:
             exit 0
           fi
           node scripts/scan-forbidden.mjs --tree
+      # This step writes the GitHub job summary, so it must run every time.
       - name: Availability diff
         if: github.event_name == 'pull_request'
         run: |
@@ -70,7 +79,7 @@ jobs:
 
   consumer:
     if: ${{ github.event_name != 'workflow_dispatch' || !inputs.isolated_proof }}
-    runs-on: ubicloud-standard-2
+    runs-on: ubuntu-24.04
     strategy:
       fail-fast: false
       matrix:
@@ -83,8 +92,10 @@ jobs:
         with:
           node-version: ${{ matrix.node }}
           cache: npm
+      # Dependency installation prepares the job.
       - run: npm ci
       - run: npm run build
+      # Packaging provides a tarball and environment value for subsequent steps.
       - name: Pack package
         run: |
           npm pack
@@ -94,10 +105,12 @@ jobs:
         run: node scripts/consumer-e2e.mjs --tarball "$TARBALL"
       - name: Run registry e2e leg
         run: node scripts/consumer-e2e.mjs --tarball "$TARBALL" --legs registry
+      - name: Run disclosure e2e leg
+        run: node scripts/consumer-e2e.mjs --tarball "$TARBALL" --legs disclosure
 
   consumer-firestore:
     if: ${{ github.event_name != 'workflow_dispatch' || !inputs.isolated_proof }}
-    runs-on: ubicloud-standard-2
+    runs-on: ubuntu-24.04
     strategy:
       fail-fast: false
       matrix:
@@ -110,14 +123,17 @@ jobs:
         with:
           node-version: 24
           cache: npm
+      # Dependency installation prepares the job.
       - run: npm ci
       - run: npm run build
+      # Starting a service is setup that must occur on every run.
       - name: Start Firestore emulator
         run: |
           docker run -d --name fs-emu -p 8080:8080 gcr.io/google.com/cloudsdktool/google-cloud-cli:emulators \
             gcloud emulators firestore start --host-port=0.0.0.0:8080
           for _ in $(seq 1 60); do curl -sf http://localhost:8080 >/dev/null && exit 0; sleep 2; done
           docker logs fs-emu; exit 1
+      # Packaging provides a tarball and environment value for subsequent steps.
       - name: Pack package
         run: |
           npm pack
@@ -132,7 +148,7 @@ jobs:
 
   docker:
     if: ${{ github.event_name != 'workflow_dispatch' || !inputs.isolated_proof }}
-    runs-on: ubicloud-standard-2
+    runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
         with:
@@ -140,6 +156,7 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: 24
+      # Docker's external daemon and image state are not captured by file tracing.
       - name: Run docker e2e
         run: node scripts/docker-e2e.mjs
 
@@ -158,16 +175,19 @@ jobs:
         with:
           node-version: ${{ matrix.node }}
           cache: npm
+      # Dependency installation prepares the Windows job.
       - run: npm ci
+      - run: npm run generate:catalog
       - run: npx vitest run src/store/__tests__/sqlite.test.ts src/__tests__/config-store.test.ts --testTimeout=120000 --hookTimeout=120000
 
   ci:
     # A skipped job can satisfy a required check. Keep proof dispatches from reporting a check named ci.
     name: ${{ github.event_name == 'workflow_dispatch' && inputs.isolated_proof && 'isolated-proof-aggregate' || 'ci' }}
     needs: [test, consumer, consumer-firestore, docker, windows]
-    runs-on: ubicloud-standard-2
+    runs-on: ubuntu-24.04
     if: ${{ always() && (github.event_name != 'workflow_dispatch' || !inputs.isolated_proof) }}
     steps:
+      # Aggregation reports other jobs and must run on every invocation.
       - name: Aggregate job results
         run: |
           failures=""
@@ -194,8 +214,10 @@ jobs:
           fetch-depth: 2
           persist-credentials: false
       - name: Check proof source
+        # These scripts prepare containers and mounts, so their side effects run every time.
         run: bash .github/proof/stage.sh preflight
       - name: Stage proof inputs
         run: bash .github/proof/stage.sh stage
       - name: Run isolated migration and consumer proof
+        # The external container state cannot be inferred by the tracer.
         run: bash .github/proof/stage.sh run
